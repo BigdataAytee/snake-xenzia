@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Snake Xenzia</title>
+<style>
+  /* ===================================================================
+     SECTION: THEME / LAYOUT
+     Retro Nokia look: monochrome green on black.
+     =================================================================== */
+  :root {
+    --bg:        #000000;
+    --screen:    #0a0f0a;
+    --green:     #00ff41;
+    --green-dim: #0a5c1c;
+    --font: "Courier New", Courier, monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--green);
+    font-family: var(--font);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 16px;
+    user-select: none;
+  }
+
+  h1 {
+    margin: 0;
+    font-size: 22px;
+    letter-spacing: 6px;
+    text-transform: uppercase;
+    text-shadow: 0 0 8px var(--green);
+  }
+
+  /* HUD: score on the left, high score on the right */
+  #hud {
+    width: 100%;
+    max-width: 640px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 15px;
+    letter-spacing: 2px;
+  }
+
+  /* Wrapper is position:relative so the overlay can cover the canvas */
+  #stage {
+    position: relative;
+    line-height: 0;
+  }
+
+  #gameCanvas {
+    background: var(--screen);
+    display: block;
+    image-rendering: pixelated;
+    box-shadow: 0 0 24px rgba(0, 255, 65, 0.25);
+  }
+
+  /* ===================================================================
+     SECTION: GAME OVER OVERLAY
+     Hidden by default; toggled via the .hidden class from JS.
+     =================================================================== */
+  #gameOverOverlay {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.85);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    line-height: 1.4;
+  }
+
+  #gameOverOverlay.hidden { display: none; }
+
+  #gameOverTitle {
+    font-size: 30px;
+    letter-spacing: 4px;
+    text-shadow: 0 0 10px var(--green);
+  }
+
+  #finalScore { font-size: 16px; letter-spacing: 2px; }
+
+  #restartBtn {
+    margin-top: 6px;
+    padding: 10px 20px;
+    font-family: var(--font);
+    font-size: 15px;
+    letter-spacing: 2px;
+    color: var(--green);
+    background: transparent;
+    border: 2px solid var(--green);
+    cursor: pointer;
+  }
+
+  #restartBtn:hover {
+    background: var(--green);
+    color: #000;
+  }
+
+  /* Focused on game over so ENTER reads as available, without looking pressed */
+  #restartBtn:focus {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--green-dim);
+  }
+
+  #hint { font-size: 12px; letter-spacing: 1px; color: var(--green-dim); }
+</style>
+</head>
+<body>
+
+  <h1>Snake Xenzia</h1>
+
+  <div id="hud">
+    <span>SCORE: <span id="scoreValue">0</span></span>
+    <span>HI: <span id="highScoreValue">0</span></span>
+  </div>
+
+  <div id="stage">
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- Game over screen: hidden until endGame() runs -->
+    <div id="gameOverOverlay" class="hidden">
+      <div id="gameOverTitle">GAME OVER</div>
+      <div id="finalScore">SCORE: 0</div>
+      <button id="restartBtn" type="button">RESTART</button>
+      <div id="hint">or press ENTER</div>
+    </div>
+  </div>
+
+  <div id="hint">ARROWS / WASD TO STEER</div>
+
+<script>
+"use strict";
+
+/* =====================================================================
+   SECTION 1: CONFIG
+   Tweak difficulty, board size, and colors here.
+   ===================================================================== */
+
+const GRID_SIZE     = 20;   // pixel size of one cell
+const GRID_WIDTH    = 30;   // cells across
+const GRID_HEIGHT   = 22;   // cells down
+
+const INITIAL_SPEED_MS = 140;  // ms per tick at game start (bigger = slower)
+const SPEED_INCREMENT  = 4;    // ms shaved off the tick per food eaten
+const MIN_SPEED_MS     = 60;   // speed floor so the game stays playable
+
+const INITIAL_SNAKE_LENGTH = 3;
+const POINTS_PER_FOOD      = 10;
+
+const BORDER_THICKNESS = 2;    // px width of the drawn wall rectangle
+
+const COLORS = {
+  background:  "#0a0f0a",
+  border:      "#00ff41",
+  snakeHead:   "#7dff9e",
+  snakeBody:   "#00ff41",
+  snakeStroke: "#0a0f0a",  // gap between segments, for the segmented LCD look
+  food:        "#00ff41",
+};
+
+/* =====================================================================
+   SECTION 2: DOM REFERENCES + CANVAS SETUP
+   ===================================================================== */
+
+const canvas          = document.getElementById("gameCanvas");
+const ctx             = canvas.getContext("2d");
+const scoreEl         = document.getElementById("scoreValue");
+const highScoreEl     = document.getElementById("highScoreValue");
+const finalScoreEl    = document.getElementById("finalScore");
+const overlayEl       = document.getElementById("gameOverOverlay");
+const restartBtn      = document.getElementById("restartBtn");
+
+canvas.width  = GRID_WIDTH  * GRID_SIZE;
+canvas.height = GRID_HEIGHT * GRID_SIZE;
+
+/* =====================================================================
+   SECTION 3: DIRECTIONS
+   Directions are unit vectors on the grid. Two directions are opposite
+   when their components sum to zero on both axes.
+   ===================================================================== */
+
+const DIRECTIONS = {
+  UP:    { x:  0, y: -1 },
+  DOWN:  { x:  0, y:  1 },
+  LEFT:  { x: -1, y:  0 },
+  RIGHT: { x:  1, y:  0 },
+};
+
+// Maps every supported key to a direction. Arrow keys + WASD.
+const KEY_TO_DIRECTION = {
+  ArrowUp:    DIRECTIONS.UP,
+  ArrowDown:  DIRECTIONS.DOWN,
+  ArrowLeft:  DIRECTIONS.LEFT,
+  ArrowRight: DIRECTIONS.RIGHT,
+  w: DIRECTIONS.UP,
+  s: DIRECTIONS.DOWN,
+  a: DIRECTIONS.LEFT,
+  d: DIRECTIONS.RIGHT,
+};
+
+/** True when `b` is a 180 degree reversal of `a`. */
+function isOpposite(a, b) {
+  return a.x + b.x === 0 && a.y + b.y === 0;
+}
+
+/* =====================================================================
+   SECTION 4: GAME STATE
+   One object holds everything mutable. initGame() rebuilds it wholesale
+   so a restart can never leak stale values from the previous run.
+   ===================================================================== */
+
+let gameState = null;
+
+// High score lives outside gameState because it must survive a reset.
+// Session-only, in memory: nothing is persisted to localStorage.
+let sessionHighScore = 0;
+
+/**
+ * Build the starting snake: a horizontal segment centered on the grid,
+ * head first, extending to the left so it can move right immediately.
+ */
+function createInitialSnake() {
+  const centerX = Math.floor(GRID_WIDTH  / 2);
+  const centerY = Math.floor(GRID_HEIGHT / 2);
+  const snake = [];
+
+  for (let i = 0; i < INITIAL_SNAKE_LENGTH; i++) {
+    snake.push({ x: centerX - i, y: centerY });
+  }
+  return snake;
+}
+
+/**
+ * Reset everything and start a fresh run.
+ * Any previously running interval is cleared first.
+ */
+function initGame() {
+  if (gameState && gameState.intervalId !== null) {
+    clearInterval(gameState.intervalId);
+  }
+
+  gameState = {
+    snake:         createInitialSnake(),
+    direction:     DIRECTIONS.RIGHT,  // direction applied on the current tick
+    nextDirection: DIRECTIONS.RIGHT,  // direction queued by input
+    food:          null,
+    score:         0,
+    highScore:     sessionHighScore,
+    speed:         INITIAL_SPEED_MS,
+    isGameOver:    false,
+    isRunning:     true,
+    intervalId:    null,
+  };
+
+  spawnFood();
+  overlayEl.classList.add("hidden");
+  updateHud();
+  startLoop();
+  draw();
+}
+
+/* =====================================================================
+   SECTION 5: FOOD
+   ===================================================================== */
+
+/**
+ * Place food on a random cell that the snake does not occupy.
+ * Builds the list of free cells first, so it never spins on a full board.
+ */
+function spawnFood() {
+  const occupied = new Set(
+    gameState.snake.map(segment => segment.x + "," + segment.y)
+  );
+
+  const freeCells = [];
+  for (let y = 0; y < GRID_HEIGHT; y++) {
+    for (let x = 0; x < GRID_WIDTH; x++) {
+      if (!occupied.has(x + "," + y)) freeCells.push({ x, y });
+    }
+  }
+
+  // Board completely filled: a perfect game, nowhere left to spawn.
+  if (freeCells.length === 0) {
+    gameState.food = null;
+    return;
+  }
+
+  gameState.food = freeCells[Math.floor(Math.random() * freeCells.length)];
+}
+
+/* =====================================================================
+   SECTION 6: INPUT
+   Input only ever writes to nextDirection. update() promotes it to
+   direction exactly once per tick, which prevents the classic
+   "two turns inside one tick folds the snake into itself" bug.
+   ===================================================================== */
+
+function handleInput(event) {
+  // Enter restarts from the game over screen.
+  if (event.key === "Enter") {
+    if (gameState.isGameOver) {
+      event.preventDefault();
+      restartGame();
+    }
+    return;
+  }
+
+  // WASD is matched case-insensitively; arrow keys pass through as-is.
+  const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  const requested = KEY_TO_DIRECTION[key];
+  if (!requested) return;
+
+  event.preventDefault();  // stop arrow keys from scrolling the page
+  if (gameState.isGameOver) return;
+
+  // Compare against the direction actually in effect this tick, not
+  // against nextDirection, so a queued turn can still be corrected.
+  if (isOpposite(gameState.direction, requested)) return;
+
+  gameState.nextDirection = requested;
+}
+
+/* =====================================================================
+   SECTION 7: UPDATE (movement, collisions, eating)
+   Order: apply queued direction -> new head -> wall -> self -> food
+   ===================================================================== */
+
+function update() {
+  // 1. Promote the queued direction, once per tick.
+  gameState.direction = gameState.nextDirection;
+
+  // 2. Compute the new head position.
+  const head = gameState.snake[0];
+  const newHead = {
+    x: head.x + gameState.direction.x,
+    y: head.y + gameState.direction.y,
+  };
+
+  // 3. Wall collision: solid boundary, no wraparound.
+  if (
+    newHead.x < 0 || newHead.x >= GRID_WIDTH ||
+    newHead.y < 0 || newHead.y >= GRID_HEIGHT
+  ) {
+    endGame();
+    return;
+  }
+
+  // 4. Self collision. The last segment is skipped unless the snake is
+  //    about to grow, because on a normal move that tail cell vacates on
+  //    this same tick — chasing your own tail should not be fatal.
+  const food = gameState.food;
+  const willEat = !!food && newHead.x === food.x && newHead.y === food.y;
+  const bodyLength = willEat ? gameState.snake.length : gameState.snake.length - 1;
+
+  for (let i = 0; i < bodyLength; i++) {
+    const segment = gameState.snake[i];
+    if (segment.x === newHead.x && segment.y === newHead.y) {
+      endGame();
+      return;
+    }
+  }
+
+  // 5. Food collision: grow (head pushed, tail kept), score, respawn,
+  //    and speed up slightly down to the floor.
+  if (willEat) {
+    gameState.snake.unshift(newHead);
+    gameState.score += POINTS_PER_FOOD;
+
+    if (gameState.score > gameState.highScore) {
+      gameState.highScore = gameState.score;
+      sessionHighScore = gameState.score;
+    }
+
+    spawnFood();
+    updateHud();
+
+    const newSpeed = Math.max(MIN_SPEED_MS, gameState.speed - SPEED_INCREMENT);
+    if (newSpeed !== gameState.speed) {
+      gameState.speed = newSpeed;
+      startLoop();  // rebuild the interval rather than mutating it
+    }
+    return;
+  }
+
+  // 6. Normal move: push the new head, drop the tail.
+  gameState.snake.unshift(newHead);
+  gameState.snake.pop();
+}
+
+/* =====================================================================
+   SECTION 8: DRAW
+   ===================================================================== */
+
+/** Fill one grid cell, inset slightly so segments read as separate blocks. */
+function drawCell(cell, color, inset) {
+  const pad = inset || 0;
+  ctx.fillStyle = color;
+  ctx.fillRect(
+    cell.x * GRID_SIZE + pad,
+    cell.y * GRID_SIZE + pad,
+    GRID_SIZE - pad * 2,
+    GRID_SIZE - pad * 2
+  );
+}
+
+function draw() {
+  // Clear the screen.
+  ctx.fillStyle = COLORS.background;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Wall boundary, drawn inside the canvas edge so it is fully visible.
+  ctx.strokeStyle = COLORS.border;
+  ctx.lineWidth = BORDER_THICKNESS;
+  const half = BORDER_THICKNESS / 2;
+  ctx.strokeRect(half, half, canvas.width - BORDER_THICKNESS, canvas.height - BORDER_THICKNESS);
+
+  // Food: a filled block with a hollow center, so it reads differently
+  // from a snake segment on a monochrome screen.
+  if (gameState.food) {
+    drawCell(gameState.food, COLORS.food, 3);
+    ctx.fillStyle = COLORS.background;
+    ctx.fillRect(
+      gameState.food.x * GRID_SIZE + GRID_SIZE / 2 - 2,
+      gameState.food.y * GRID_SIZE + GRID_SIZE / 2 - 2,
+      4, 4
+    );
+  }
+
+  // Snake: head slightly brighter than the body.
+  gameState.snake.forEach((segment, index) => {
+    drawCell(segment, index === 0 ? COLORS.snakeHead : COLORS.snakeBody, 1);
+    ctx.strokeStyle = COLORS.snakeStroke;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(
+      segment.x * GRID_SIZE + 1.5,
+      segment.y * GRID_SIZE + 1.5,
+      GRID_SIZE - 3,
+      GRID_SIZE - 3
+    );
+  });
+}
+
+/** Push score values into the HUD elements. */
+function updateHud() {
+  scoreEl.textContent     = gameState.score;
+  highScoreEl.textContent = gameState.highScore;
+}
+
+/* =====================================================================
+   SECTION 9: LOOP
+   setInterval driven by gameState.speed. Whenever speed changes we clear
+   and re-create the interval; the handle always lives on gameState.
+   ===================================================================== */
+
+function gameLoop() {
+  update();
+  // update() may have ended the run; skip the frame if so, endGame()
+  // already drew the final board.
+  if (!gameState.isRunning) return;
+  draw();
+}
+
+function startLoop() {
+  if (gameState.intervalId !== null) {
+    clearInterval(gameState.intervalId);
+  }
+  gameState.intervalId = setInterval(gameLoop, gameState.speed);
+}
+
+/* =====================================================================
+   SECTION 10: END / RESTART
+   ===================================================================== */
+
+function endGame() {
+  gameState.isGameOver = true;
+  gameState.isRunning  = false;
+
+  clearInterval(gameState.intervalId);
+  gameState.intervalId = null;
+
+  if (gameState.score > sessionHighScore) {
+    sessionHighScore = gameState.score;
+  }
+  gameState.highScore = sessionHighScore;
+
+  draw();        // leave the final board on screen behind the overlay
+  updateHud();
+
+  finalScoreEl.textContent = "SCORE: " + gameState.score + "   HI: " + gameState.highScore;
+  overlayEl.classList.remove("hidden");
+  restartBtn.focus();
+}
+
+function restartGame() {
+  initGame();
+}
+
+/* =====================================================================
+   SECTION 11: BOOTSTRAP
+   ===================================================================== */
+
+document.addEventListener("keydown", handleInput);
+restartBtn.addEventListener("click", restartGame);
+
+initGame();
+</script>
+</body>
+</html>
